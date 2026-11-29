@@ -2996,6 +2996,73 @@ function mpAgeFromDob(dob, ref){
 
 // ---- "Kobo sync" panel (state / district / block logins): when the Apps Script last pulled from Kobo and how many
 // Kobo reports are stored for this login. Read-only: action 'koboSummary'. Facility / SNCU / NBSU logins never see it.
+// ---- Enquiry pictures: shared loader for the record view popup, the Summary tab and the printed report. The record keeps only
+// picture ids (r.enqPhotos); the JPEGs are fetched from the cloud on demand and cached for the session.
+const _mpPicCache = new Map();
+function mpPicList(r){ return (r && Array.isArray(r.enqPhotos)) ? r.enqPhotos.filter(p=>p && p.id) : []; }
+function mpPicDistrict(r){
+  if(DISTRICT_LOCK) return DISTRICT_LOCK.code;
+  const k = normalizeDistrict(r && r.district), c = Object.keys(DISTRICT_ACCESS).find(x=>normalizeDistrict(DISTRICT_ACCESS[x].name)===k);
+  return c || '';
+}
+function mpPicGet(m, r, id){                                    // -> Promise<data URL | null>; never rejects
+  if(!cloudReady()) return Promise.resolve(null);
+  const dist = mpPicDistrict(r); if(!dist) return Promise.resolve(null);
+  const key = m+':'+dist+':'+id;
+  if(_mpPicCache.has(key)) return _mpPicCache.get(key);
+  const pr = recCall('photoGet', { module:m, district:dist, photoId:id })
+    .then(j=>(j && typeof j.data==='string' && j.data.indexOf('data:image/jpeg;base64,')===0) ? j.data : null)
+    .catch(()=>null)
+    .then(u=>{ if(!u) _mpPicCache.delete(key); return u; });   // a failure is retried next time
+  _mpPicCache.set(key, pr);
+  return pr;
+}
+function mpPicBig(url){
+  const o = document.createElement('div');
+  o.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:10002;display:flex;align-items:center;justify-content:center;padding:10px;cursor:zoom-out;';
+  o.innerHTML = '<img src="'+url+'" style="max-width:100%;max-height:100%;border-radius:6px;background:#fff;">';
+  o.onclick = ()=>o.remove(); document.body.appendChild(o);
+}
+function mpPicShow(box, m, r){                                  // thumbnails of a record's pictures into a container
+  const list = mpPicList(r); box.innerHTML = '';
+  if(!list.length) return;
+  if(!cloudReady()){ box.innerHTML = '<div style="font-size:12.5px;color:#5b6475;">Sign in with the cloud to see the '+list.length+' attached picture(s).</div>'; return; }
+  list.forEach(p=>{
+    const d = document.createElement('div');
+    d.style.cssText = 'width:120px;height:120px;border:1px solid #d5dae3;border-radius:8px;background:#f3f4f6;display:flex;align-items:center;justify-content:center;overflow:hidden;font-size:11px;color:#5b6475;text-align:center;';
+    d.textContent = 'Loading…'; box.appendChild(d);
+    mpPicGet(m, r, p.id).then(u=>{
+      if(!u){ d.textContent = 'Could not load'; return; }
+      d.textContent = ''; const im = document.createElement('img'); im.src = u; im.title = p.name || ''; im.style.cssText = 'max-width:100%;max-height:100%;cursor:zoom-in;'; im.onclick = ()=>mpPicBig(u); d.appendChild(im);
+    });
+  });
+}
+// ---- Enquiry attachments (XLSX / PDF): the record keeps {id,name,size,type,at} in r.enqFiles; the file itself is a cloud file.
+function mpFileList(r){ return (r && Array.isArray(r.enqFiles)) ? r.enqFiles.filter(f=>f && f.id) : []; }
+function mpFileKb(n){ n = +n || 0; return n < 1048576 ? Math.max(1,Math.round(n/1024))+' KB' : (n/1048576).toFixed(1)+' MB'; }
+async function mpFileDownload(m, r, f, btn){
+  if(!cloudReady()){ alert('Sign in with the cloud to open attachments.'); return; }
+  const old = btn ? btn.textContent : ''; if(btn){ btn.disabled = true; btn.textContent = 'Downloading…'; }
+  try{
+    const j = await recCall('fileGet', { module:m, district:mpPicDistrict(r), fileId:f.id });
+    const d = String(j.data||''), c = d.indexOf(','), mime = d.slice(5, d.indexOf(';'));
+    if(c<0 || !/^application\//.test(mime)) throw new Error('The stored file is damaged');
+    const url = URL.createObjectURL(new Blob([b64ToU8(d.slice(c+1))], {type:mime}));
+    const a = document.createElement('a'); a.href = url; a.download = String(f.name||'attachment').replace(/[\\\/:*?"<>|]/g,'_'); document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url), 30000);
+  }catch(e){ alert('Could not download the file: '+String((e && e.message) || e)); }
+  finally{ if(btn){ btn.disabled = false; btn.textContent = old; } }
+}
+function mpFileShow(box, m, r){                                 // list of a record's attachments (with Download buttons) into a container
+  const list = mpFileList(r); box.innerHTML = '';
+  list.forEach(f=>{
+    const row = document.createElement('div'); row.style.cssText = 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px;';
+    const nm = document.createElement('span'); nm.style.cssText = 'flex:1 1 200px;overflow-wrap:anywhere;'; nm.textContent = '📎 '+(f.name||'file')+(f.size?' · '+mpFileKb(f.size):'');
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'dl-tab'; b.textContent = '⬇ Download'; b.style.cssText = 'padding:3px 10px;min-height:0;font-size:12px;';
+    b.onclick = ()=>mpFileDownload(m, r, f, b);
+    row.appendChild(nm); row.appendChild(b); box.appendChild(row);
+  });
+}
 let _mpDeliv = { t:0, p:null };
 function mpDeliveryGet(force){                      // MDR and CDR share one request
   if(!force && _mpDeliv.p && Date.now()-_mpDeliv.t < 15000) return _mpDeliv.p;
@@ -3961,8 +4028,12 @@ function makeModule(containerId, opts){
       ov.innerHTML = `<div style="background:#fff;color:#111827;border-radius:12px;max-width:640px;width:100%;padding:16px;box-sizing:border-box;">
         <div style="font-size:16px;font-weight:700;margin-bottom:10px;">👁 ${isMdrM?'MDR':'CDR'} record</div>
         <table style="width:100%;border-collapse:collapse;font-size:13.5px;"><tbody>${rowsH}</tbody></table>
+        ${mpPicList(r).length?'<div style="margin-top:12px;"><div style="font-weight:700;font-size:13.5px;margin-bottom:6px;">📷 Pictures ('+mpPicList(r).length+')</div><div class="mp-v-pics" style="display:flex;gap:10px;flex-wrap:wrap;"></div></div>':''}
+        ${mpFileList(r).length?'<div style="margin-top:12px;"><div style="font-weight:700;font-size:13.5px;margin-bottom:6px;">📎 Attachments ('+mpFileList(r).length+')</div><div class="mp-v-files" style="display:flex;flex-direction:column;gap:6px;"></div></div>':''}
         <div style="display:flex;gap:8px;margin-top:14px;"><button type="button" class="dl-tab mp-v-edit" style="background:#1d6fb8;color:#fff;border-color:#1d6fb8;">✏ Edit</button>${canDelete()?'<button type="button" class="dl-tab mp-v-del" style="color:#c0392b;border-color:#c0392b;">🗑 Delete</button>':''}<button type="button" class="dl-tab mp-v-close" style="color:#111827;">Close</button></div></div>`;
       document.body.appendChild(ov);
+      { const pw = ov.querySelector('.mp-v-pics'); if(pw) mpPicShow(pw, containerId, r); }
+      { const fw = ov.querySelector('.mp-v-files'); if(fw) mpFileShow(fw, containerId, r); }
       const close = ()=>ov.remove();
       ov.querySelector('.mp-v-close').onclick = close;
       ov.querySelector('.mp-v-edit').onclick = ()=>{ close(); editRecord(i); };
@@ -4013,8 +4084,27 @@ function makeModule(containerId, opts){
         </div>
         <div id="${fid('pane-rec')}" style="display:flex;flex-wrap:wrap;gap:10px;">${FIELDS.map(field).join('')}</div>
         <div id="${fid('pane-enq')}" style="display:none;flex-wrap:wrap;gap:10px;">${ENQ.map(field).join('')}</div>
+        <div id="${fid('pane-pic')}" style="display:none;flex-direction:column;gap:10px;">
+          <div style="font-size:12.5px;color:#5b6475;">Attach pictures of the enquiry form or supporting documents (up to 4 per record). They are shrunk automatically and saved to the cloud when you press <b>Save changes</b>.</div>
+          <div id="${fid('pic-btns')}" style="display:flex;gap:8px;flex-wrap:wrap;">
+            <label class="dl-tab" style="cursor:pointer;">📷 Take picture<input type="file" id="${fid('pic-cam')}" accept="image/*" capture="environment" style="display:none;"></label>
+            <label class="dl-tab" style="cursor:pointer;">🖼 Upload from device<input type="file" id="${fid('pic-up')}" accept="image/*" multiple style="display:none;"></label>
+          </div>
+          <div id="${fid('pic-msg')}" style="font-size:12.5px;color:#c0392b;"></div>
+          <div id="${fid('pic-grid')}" style="display:flex;gap:10px;flex-wrap:wrap;"></div>
+        </div>
+        <div id="${fid('pane-file')}" style="display:none;flex-direction:column;gap:10px;">
+          <div style="font-size:12.5px;color:#5b6475;">Attach Excel (.xlsx / .xls) or PDF files related to this enquiry (up to 4 per record, 3 MB each). They are saved to the cloud when you press <b>Save changes</b>.</div>
+          <div id="${fid('file-btns')}" style="display:flex;gap:8px;flex-wrap:wrap;">
+            <label class="dl-tab" style="cursor:pointer;">📎 Choose XLSX / PDF<input type="file" id="${fid('file-up')}" accept=".pdf,.xlsx,.xls,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" multiple style="display:none;"></label>
+          </div>
+          <div id="${fid('file-msg')}" style="font-size:12.5px;color:#c0392b;"></div>
+          <div id="${fid('file-list')}" style="display:flex;flex-direction:column;gap:8px;"></div>
+        </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:14px;">
           <button type="button" id="${fid('save')}" class="dl-tab" style="background:#1d6fb8;color:#fff;border-color:#1d6fb8;">✔ Save changes</button>
+          <button type="button" id="${fid('tab-pic')}" class="dl-tab">📷 Upload / Take picture</button>
+          <button type="button" id="${fid('tab-file')}" class="dl-tab">📎 Upload XLSX / PDF</button>
           <span id="${fid('msg')}" style="font-size:12.5px;color:#c0392b;"></span>
         </div></div>`;
       document.body.appendChild(ov);
@@ -4022,14 +4112,135 @@ function makeModule(containerId, opts){
       const emsg = t=>{ document.getElementById(fid('msg')).textContent = t; };
       const close = ()=>{ ov.remove(); };
       const showTab = w=>{
-        const enq = w==='enq';
-        document.getElementById(fid('pane-rec')).style.display = enq ? 'none' : 'flex';
+        const enq = w==='enq', pic = w==='pic', fil = w==='file', rec = !enq && !pic && !fil;
+        document.getElementById(fid('pane-rec')).style.display = rec ? 'flex' : 'none';
         document.getElementById(fid('pane-enq')).style.display = enq ? 'flex' : 'none';
-        [['rec',!enq,'#1d6fb8'],['enq',enq,'#c0392b']].forEach(([n,on,c])=>{ const b = document.getElementById(fid('tab-'+n)); b.style.background = on ? c : '#fff'; b.style.color = on ? '#fff' : c; b.style.borderColor = c; });
+        document.getElementById(fid('pane-pic')).style.display = pic ? 'flex' : 'none';
+        document.getElementById(fid('pane-file')).style.display = fil ? 'flex' : 'none';
+        [['rec',rec,'#1d6fb8'],['enq',enq,'#c0392b'],['pic',pic,'#6d28d9'],['file',fil,'#0f766e']].forEach(([n,on,c])=>{ const b = document.getElementById(fid('tab-'+n)); b.style.background = on ? c : '#fff'; b.style.color = on ? '#fff' : c; b.style.borderColor = c; });
+        if(pic) picOpen();
+        if(fil) fileOpen();
       };
+      // ---- Upload / Take picture: photos of the enquiry form or supporting documents. Each is shrunk to a small JPEG and stored as its own
+      // cloud file (the record keeps only the ids, so the records file stays light). Uploaded when Save changes is pressed.
+      const PIC_MAX = 4;
+      const picNameToCode = {}; Object.keys(DISTRICT_ACCESS).forEach(c=>{ picNameToCode[normalizeDistrict(DISTRICT_ACCESS[c].name)] = c; });
+      const picDist = DISTRICT_LOCK ? DISTRICT_LOCK.code : (picNameToCode[normalizeDistrict(r.district)] || '');
+      let pics = (Array.isArray(r.enqPhotos) ? r.enqPhotos : []).filter(p=>p && p.id).map(p=>({id:p.id, name:p.name||'picture', at:p.at||0, url:null, pending:false, err:false}));
+      const picsRemoved = []; let picLoaded = false;
+      const picMsg = t=>{ document.getElementById(fid('pic-msg')).textContent = t || ''; };
+      const picCompress = file => new Promise((resolve,reject)=>{
+        const img = new Image(), u = URL.createObjectURL(file);
+        img.onload = ()=>{
+          URL.revokeObjectURL(u);
+          const sc = Math.min(1, 1200/Math.max(img.naturalWidth, img.naturalHeight)), w = Math.max(1,Math.round(img.naturalWidth*sc)), hh = Math.max(1,Math.round(img.naturalHeight*sc));
+          const cv = document.createElement('canvas'); cv.width = w; cv.height = hh;
+          const cx = cv.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0,0,w,hh); cx.drawImage(img,0,0,w,hh);
+          let q = 0.7, d = cv.toDataURL('image/jpeg', q);
+          while(d.length > 480000 && q > 0.35){ q -= 0.1; d = cv.toDataURL('image/jpeg', q); }
+          if(d.length > 690000) reject(new Error('This picture is too large even after shrinking.')); else resolve(d);
+        };
+        img.onerror = ()=>{ URL.revokeObjectURL(u); reject(new Error('Could not read this picture. Use a JPG or PNG photo.')); };
+        img.src = u;
+      });
+      const picOk = u=>typeof u==='string' && u.indexOf('data:image/jpeg;base64,')===0;
+      function picBig(url){
+        const o = document.createElement('div');
+        o.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:10002;display:flex;align-items:center;justify-content:center;padding:10px;cursor:zoom-out;';
+        o.innerHTML = '<img src="'+url+'" style="max-width:100%;max-height:100%;border-radius:6px;background:#fff;">';
+        o.onclick = ()=>o.remove(); document.body.appendChild(o);
+      }
+      function picRender(){
+        const grid = document.getElementById(fid('pic-grid')); grid.innerHTML = '';
+        if(!pics.length){ grid.innerHTML = '<div style="font-size:12.5px;color:#5b6475;">No pictures attached yet.</div>'; return; }
+        pics.forEach((p,ix)=>{
+          const d = document.createElement('div'); d.style.cssText = 'width:120px;';
+          const box = document.createElement('div');
+          box.style.cssText = 'width:120px;height:120px;border:1px solid #d5dae3;border-radius:8px;background:#f3f4f6;display:flex;align-items:center;justify-content:center;overflow:hidden;font-size:11px;color:#5b6475;text-align:center;';
+          if(p.url){ const im = document.createElement('img'); im.src = p.url; im.style.cssText = 'max-width:100%;max-height:100%;cursor:zoom-in;'; im.onclick = ()=>picBig(p.url); box.appendChild(im); }
+          else box.textContent = p.err ? 'Could not load' : 'Loading…';
+          const cap = document.createElement('div'); cap.style.cssText = 'font-size:11px;color:#5b6475;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:3px 0;';
+          cap.textContent = p.name + (p.pending ? ' · not saved yet' : '');
+          const rm = document.createElement('button'); rm.type = 'button'; rm.className = 'dl-tab'; rm.textContent = '✖ Remove'; rm.style.cssText = 'color:#c0392b;border-color:#c0392b;background:#fff;padding:3px 8px;font-size:12px;';
+          rm.onclick = ()=>{ const x = pics.splice(ix,1)[0]; if(x && !x.pending) picsRemoved.push(x.id); picRender(); };
+          d.appendChild(box); d.appendChild(cap); d.appendChild(rm); grid.appendChild(d);
+        });
+      }
+      function picOpen(){
+        const can = cloudReady();
+        document.getElementById(fid('pic-btns')).style.display = can ? 'flex' : 'none';
+        if(!can) picMsg('Sign in with the cloud to attach pictures.'); else if(document.getElementById(fid('pic-msg')).textContent==='Sign in with the cloud to attach pictures.') picMsg('');
+        picRender();
+        if(picLoaded || !can) return; picLoaded = true;
+        pics.filter(p=>!p.pending && !p.url).forEach(p=>{
+          recCall('photoGet', { module: containerId, district: picDist, photoId: p.id })
+            .then(j=>{ if(picOk(j.data)) p.url = j.data; else p.err = true; picRender(); })
+            .catch(e=>{ p.err = true; picRender(); if(/unknown action/i.test(String(e&&e.message))) picMsg('Deploy the updated MPCDSR_Code_1.gs as a New version to view pictures.'); });
+        });
+      }
+      async function picAdd(files){
+        picMsg('');
+        for(const f of files){
+          if(pics.length >= PIC_MAX){ picMsg('Up to '+PIC_MAX+' pictures per record.'); break; }
+          try{ const url = await picCompress(f); pics.push({ id:'p'+Date.now().toString(36)+Math.random().toString(36).slice(2,8), name:String(f.name||'camera picture').slice(0,60), at:Date.now(), url, pending:true, err:false }); }
+          catch(e){ picMsg(String((e && e.message) || e)); }
+        }
+        picRender();
+      }
+      ['pic-cam','pic-up'].forEach(k=>{ const el = document.getElementById(fid(k)); el.onchange = ()=>{ picAdd(Array.from(el.files||[])); el.value = ''; }; });
+      // ---- Upload XLSX / PDF: attachments related to the enquiry. Each is its own cloud file (the record keeps only id / name / size),
+      // uploaded when Save changes is pressed. Type and size are checked here and again on the server.
+      const FILE_MAX = 4, FILE_BYTES = 3*1024*1024;
+      let files = (Array.isArray(r.enqFiles) ? r.enqFiles : []).filter(f=>f && f.id).map(f=>({ id:f.id, name:f.name||'file', size:f.size||0, at:f.at||0, url:null, pending:false }));
+      const filesRemoved = [];
+      const fileMsg = t=>{ document.getElementById(fid('file-msg')).textContent = t || ''; };
+      const fileMime = (name, u8)=>{                       // -> mime type, or '' when it is not a PDF / Excel file
+        const ext = (String(name).toLowerCase().match(/\.([a-z0-9]+)$/)||[])[1] || '';
+        const hd = Array.from(u8.subarray(0,8));
+        if(ext==='pdf' && hd[0]===0x25 && hd[1]===0x50 && hd[2]===0x44 && hd[3]===0x46) return 'application/pdf';
+        if(ext==='xlsx' && hd[0]===0x50 && hd[1]===0x4B) return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+        if(ext==='xls' && hd[0]===0xD0 && hd[1]===0xCF && hd[2]===0x11 && hd[3]===0xE0) return 'application/vnd.ms-excel';
+        return '';
+      };
+      function fileRender(){
+        const box = document.getElementById(fid('file-list')); box.innerHTML = '';
+        if(!files.length){ box.innerHTML = '<div style="font-size:12.5px;color:#5b6475;">No files attached yet.</div>'; return; }
+        files.forEach((f,ix)=>{
+          const row = document.createElement('div'); row.style.cssText = 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;border:1px solid #d5dae3;border-radius:8px;padding:6px 10px;font-size:13px;';
+          const nm = document.createElement('span'); nm.style.cssText = 'flex:1 1 200px;overflow-wrap:anywhere;'; nm.textContent = '📎 '+f.name+' · '+mpFileKb(f.size)+(f.pending ? ' · not saved yet' : '');
+          row.appendChild(nm);
+          if(!f.pending){ const dl = document.createElement('button'); dl.type = 'button'; dl.className = 'dl-tab'; dl.textContent = '⬇ Download'; dl.style.cssText = 'padding:3px 10px;min-height:0;font-size:12px;'; dl.onclick = ()=>mpFileDownload(containerId, r, f, dl); row.appendChild(dl); }
+          const rm = document.createElement('button'); rm.type = 'button'; rm.className = 'dl-tab'; rm.textContent = '✖ Remove'; rm.style.cssText = 'color:#c0392b;border-color:#c0392b;background:#fff;padding:3px 10px;min-height:0;font-size:12px;';
+          rm.onclick = ()=>{ const x = files.splice(ix,1)[0]; if(x && !x.pending) filesRemoved.push(x.id); fileRender(); };
+          row.appendChild(rm); box.appendChild(row);
+        });
+      }
+      function fileOpen(){
+        const can = cloudReady();
+        document.getElementById(fid('file-btns')).style.display = can ? 'flex' : 'none';
+        if(!can) fileMsg('Sign in with the cloud to attach files.'); else if(document.getElementById(fid('file-msg')).textContent==='Sign in with the cloud to attach files.') fileMsg('');
+        fileRender();
+      }
+      async function fileAdd(list){
+        fileMsg('');
+        for(const f of list){
+          if(files.length >= FILE_MAX){ fileMsg('Up to '+FILE_MAX+' files per record.'); break; }
+          if(f.size > FILE_BYTES){ fileMsg(f.name+' is larger than 3 MB.'); continue; }
+          try{
+            const u8 = new Uint8Array(await f.arrayBuffer()), mime = fileMime(f.name, u8);
+            if(!mime){ fileMsg(f.name+' is not a valid PDF or Excel (.xlsx / .xls) file.'); continue; }
+            files.push({ id:'f'+Date.now().toString(36)+Math.random().toString(36).slice(2,8), name:String(f.name).slice(0,100), size:f.size, at:Date.now(), url:'data:'+mime+';base64,'+u8ToB64(u8), pending:true });
+          }catch(e){ fileMsg('Could not read '+f.name+'.'); }
+        }
+        fileRender();
+      }
+      { const el = document.getElementById(fid('file-up')); el.onchange = ()=>{ fileAdd(Array.from(el.files||[])); el.value = ''; }; }
+      document.getElementById(fid('tab-file')).onclick = ()=>showTab('file');
+      fileRender();
       document.getElementById(fid('tab-rec')).onclick = ()=>showTab('rec');
       document.getElementById(fid('tab-enq')).onclick = ()=>showTab('enq');
-      showTab(startTab==='enq' ? 'enq' : 'rec');
+      document.getElementById(fid('tab-pic')).onclick = ()=>showTab('pic');
+      showTab(startTab==='enq' ? 'enq' : (startTab==='pic' ? 'pic' : 'rec'));
       document.getElementById(fid('tab-cancel')).onclick = close;
       ov.addEventListener('mousedown', e=>{ if(e.target===ov) close(); });
       if(isMdrM){
@@ -4047,7 +4258,7 @@ function makeModule(containerId, opts){
         document.getElementById(fid('dob')).addEventListener('input', calc);
         document.getElementById(fid('date')).addEventListener('input', calc);
       }
-      document.getElementById(fid('save')).onclick = ()=>{
+      document.getElementById(fid('save')).onclick = async ()=>{
         if(isMdrM && !g('deceasedName')){ emsg('Name of the Deceased Mother is required.'); return; }
         if(!g('block')){ emsg('Block is required.'); return; }
         if(BLOCK_LOCK && !blockSame(g('block'), BLOCK_LOCK.name)){ emsg('This login can only keep records in '+BLOCK_LOCK.name+' block.'); return; }
@@ -4057,7 +4268,36 @@ function makeModule(containerId, opts){
           if(dod && dob>dod){ emsg('Date of birth cannot be after the date of death.'); return; }
         }
         if(g('enqDate') && !mpParseDmy(g('enqDate'))){ showTab('enq'); emsg('Date of enquiry must be dd-mm-yyyy.'); return; }
+        const pend = pics.filter(p=>p.pending);
+        if(pend.length || picsRemoved.length){
+          if(!cloudReady() || !picDist){ showTab('pic'); emsg('Pictures can only be saved when signed in to the cloud and the record has a known district.'); return; }
+          const svb = document.getElementById(fid('save')); svb.disabled = true; emsg('Uploading picture(s)…');
+          try{
+            for(const p of pend){ await recCall('photoPut', { module: containerId, district: picDist, photoId: p.id, data: p.url }); p.pending = false; }
+          }catch(e){
+            svb.disabled = false; showTab('pic');
+            emsg('Could not upload the picture: '+String((e && e.message) || e)+(/unknown action/i.test(String(e&&e.message))?' — deploy the updated MPCDSR_Code_1.gs as a New version.':'')); return;
+          }
+          emsg('');
+        }
+        const fpend = files.filter(f=>f.pending);
+        if(fpend.length || filesRemoved.length){
+          if(!cloudReady() || !picDist){ showTab('file'); emsg('Files can only be saved when signed in to the cloud and the record has a known district.'); return; }
+          const svb = document.getElementById(fid('save')); svb.disabled = true; emsg('Uploading file(s)…');
+          try{
+            for(const f of fpend){ await recCall('filePut', { module: containerId, district: picDist, fileId: f.id, data: f.url }); f.pending = false; f.url = null; }
+          }catch(e){
+            svb.disabled = false; showTab('file');
+            emsg('Could not upload the file: '+String((e && e.message) || e)+(/unknown action/i.test(String(e&&e.message))?' — deploy the updated MPCDSR_Code_1.gs as a New version.':'')); return;
+          }
+          emsg('');
+        }
+        // removals are applied only now that every upload has succeeded (a failed save must not lose anything)
+        picsRemoved.forEach(id=>{ recCall('photoDelete', { module: containerId, district: picDist, photoId: id }).catch(()=>{}); });
+        filesRemoved.forEach(id=>{ recCall('fileDelete', { module: containerId, district: picDist, fileId: id }).catch(()=>{}); });
         const nr = Object.assign({}, r);   // fresh object (the search index cache lives on the old one)
+        nr.enqFiles = files.map(f=>({ id:f.id, name:f.name, size:f.size, at:f.at }));   // id / name / size only: the files live in their own cloud files
+        nr.enqPhotos = pics.map(p=>({ id:p.id, name:p.name, at:p.at }));   // ids only: the pictures live in their own cloud files
         FIELDS.forEach(([k])=>{ nr[k] = g(k); });
         ENQ.forEach(([k])=>{ nr[k] = g(k); });   // enquiry details travel with the record (saved to the cloud with it)
         if(FACILITY_LOCK){ nr.place = isMdrM ? 'facility' : 'Public facility'; nr.facilityName = FACILITY_LOCK.name; }   // institution death
@@ -6665,11 +6905,11 @@ document.querySelectorAll('.tab-btn').forEach(btn=>{
     const kpi = (v,l,c)=>`<div style="flex:1 1 130px;border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--panel);"><div style="font-size:22px;font-weight:700;color:${c||'inherit'};">${v.toLocaleString()}</div><div style="font-size:12px;color:var(--muted);">${E(l)}</div></div>`;
     const th = t=>`<th style="text-align:left;padding:6px 8px;">${E(t)}</th>`;
     const td = (t,wrap)=>`<td style="padding:5px 8px;${wrap?'white-space:normal;min-width:200px;max-width:320px;':''}">${E(t==null?'':t)}</td>`;
-    const head = ['#','Report','District','Block', m==='mdr'?'Deceased mother':'Child (sex, age)','Date of death','Facility / place','Status','Date of enquiry','Enquired by','Mode','Findings','Contributing / avoidable factors','Action / recommendation','Remarks'];
+    const head = ['#','Report','District','Block', m==='mdr'?'Deceased mother':'Child (sex, age)','Date of death','Facility / place','Status','Date of enquiry','Enquired by','Mode','Findings','Contributing / avoidable factors','Action / recommendation','Remarks','Pictures','Files'];
     const shown = rows.slice(0, f.lim);
     const body = shown.map((r,i)=>'<tr>'+td(i+1)+`<td style="padding:5px 8px;"><button type="button" class="dl-tab" data-view="${m}:${i}" style="padding:3px 10px;min-height:0;background:#c0392b;color:#fff;border-color:#c0392b;">View</button></td>`+td(r.district)+td(r.block)+td(subject(m,r))+td(r.date)+td(r.facilityName||r.place)
       +`<td style="padding:5px 8px;">${badge(stOf(r))}</td>`+td(r.enqDate)+td([r.enqBy,r.enqDesig?'('+r.enqDesig+')':''].filter(Boolean).join(' '))+td(r.enqMode)
-      +td(r.enqFindings,1)+td(r.enqFactors,1)+td(r.enqAction,1)+td(r.enqRemarks,1)+'</tr>').join('');
+      +td(r.enqFindings,1)+td(r.enqFactors,1)+td(r.enqAction,1)+td(r.enqRemarks,1)+td(mpPicList(r).length?'📷 '+mpPicList(r).length:'')+td(mpFileList(r).length?'📎 '+mpFileList(r).length:'')+'</tr>').join('');
     const dBody = dRows.map(([d,o])=>`<tr><td style="padding:5px 8px;">${E(d)}</td><td style="padding:5px 8px;">${o.total}</td>${ST.map(x=>`<td style="padding:5px 8px;">${o[x]}</td>`).join('')}</tr>`).join('');
     const sel = `<select data-m="${m}" data-f="st" style="padding:6px 8px;border:1px solid var(--border);border-radius:8px;font-size:13px;"><option value="">All statuses</option>${ST.map(x=>`<option value="${x}"${f.st===x?' selected':''}>${x}</option>`).join('')}</select>`;
     return `<section style="border:1px solid var(--border);border-radius:12px;padding:14px;margin-bottom:18px;background:var(--panel2);">
@@ -6695,7 +6935,19 @@ document.querySelectorAll('.tab-btn').forEach(btn=>{
     const b = (m,t)=>{ const on = state.active===m; return `<button type="button" data-sub="${m}" class="dl-tab" style="padding:8px 16px;font-weight:600;border-color:#1d6fb8;background:${on?'#1d6fb8':'transparent'};color:${on?'#fff':'#1d6fb8'};">${t} (${recsOf(m).length})</button>`; };
     return `<div style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap;">${b('mdr','MDR (Maternal Deaths)')}${b('cdr','CDR (Child Deaths)')}</div>`;
   }
-  function reportHtml(m, r){
+  const picSection = (r, urls)=>{                              // urls: null = still loading, array = loaded (null entries failed)
+    const n = mpPicList(r).length; if(!n) return '';
+    if(!urls) return '<div class="s">Pictures</div><div style="color:#6b7280;font-size:13px;">Loading '+n+' picture(s)…</div>';
+    const ok = urls.filter(Boolean);
+    return '<div class="s">Pictures ('+n+')</div><div class="pics">'+ok.map(u=>'<img src="'+u+'">').join('')+'</div>'
+      + (ok.length<n ? '<div style="color:#6b7280;font-size:13px;">'+(n-ok.length)+' picture(s) could not be loaded (sign in to the cloud and try again).</div>' : '');
+  };
+  const fileSection = r=>{                                   // attachment names only (the files themselves are downloaded from the record)
+    const l = mpFileList(r); if(!l.length) return '';
+    return '<div class="s">Attachments ('+l.length+')</div><table>'+l.map(f=>'<tr><td>'+E(f.name||'file')+'</td><td>'+E(f.size?mpFileKb(f.size):'')+'</td></tr>').join('')+'</table>';
+  };
+  function reportHtml(m, r, urls){ return reportHtmlBase(m, r)+picSection(r, urls)+fileSection(r); }
+  function reportHtmlBase(m, r){
     const lab = (l,v)=> (v==null||String(v).trim()==='') ? '' : `<tr><td class="l">${E(l)}</td><td>${E(v)}</td></tr>`;
     const rec = m==='mdr'
       ? [['District',r.district],['Block',r.block],['Deceased mother',r.nameCombined||r.deceasedName],['Husband / Guardian',r.husbandGuardian],['Age',r.age],['Date of death',r.date],['Place of death',r.place],['Facility',r.facilityName],['Period',r.period],['Reporting month / year',[r.month,r.year].filter(Boolean).join(' ')]]
@@ -6703,20 +6955,25 @@ document.querySelectorAll('.tab-btn').forEach(btn=>{
     const enq = [['Enquiry status',stOf(r)],['Date of enquiry',r.enqDate],['Enquired by',r.enqBy],['Designation',r.enqDesig],['Mode of enquiry',r.enqMode],['Findings of enquiry',r.enqFindings],['Contributing / avoidable factors',r.enqFactors],['Action taken / recommendation',r.enqAction],['Remarks',r.enqRemarks]];
     return `<h3>${m==='mdr'?'MDR':'CDR'} enquiry report</h3><div class="s">Death record</div><table>${rec.map(x=>lab(x[0],x[1])).join('')}</table><div class="s">Enquiry</div><table>${enq.map(x=>lab(x[0],x[1])).join('')}</table>${hasEnq(r)?'':'<div style="color:#6b7280;font-size:13px;">No enquiry recorded yet - open the record in the Records tab and fill the Enquiry tab.</div>'}`;
   }
-  const REPORT_CSS = 'table{width:100%;border-collapse:collapse;font-size:13.5px;margin-bottom:12px}td{padding:6px 10px;border-bottom:1px solid #e5e7eb;vertical-align:top;white-space:pre-wrap}td.l{width:38%;color:#5b6475;font-weight:600}h3{margin:0 0 10px;font-size:17px}.s{font-weight:700;margin:10px 0 4px;color:#c0392b}';
+  const REPORT_CSS = 'table{width:100%;border-collapse:collapse;font-size:13.5px;margin-bottom:12px}td{padding:6px 10px;border-bottom:1px solid #e5e7eb;vertical-align:top;white-space:pre-wrap}td.l{width:38%;color:#5b6475;font-weight:600}h3{margin:0 0 10px;font-size:17px}.s{font-weight:700;margin:10px 0 4px;color:#c0392b}.pics img{max-width:48%;margin:4px;border:1px solid #e5e7eb;border-radius:4px}';
   function viewReport(m, i){
     const r = lastRows[m][i]; if(!r) return;
     const ov = document.createElement('div');
     ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:10000;display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:20px 10px;';
-    ov.innerHTML = `<div style="background:#fff;color:#111827;border-radius:12px;max-width:720px;width:100%;padding:16px;box-sizing:border-box;"><style>.rv ${REPORT_CSS.split('}').filter(Boolean).map(x=>'.rv '+x+'}').join(' ').replace(/^\.rv \.rv /,'.rv ')}</style><div class="rv">${reportHtml(m, r)}</div>
+    ov.innerHTML = `<div style="background:#fff;color:#111827;border-radius:12px;max-width:720px;width:100%;padding:16px;box-sizing:border-box;"><style>.rv ${REPORT_CSS.split('}').filter(Boolean).map(x=>'.rv '+x+'}').join(' ').replace(/^\.rv \.rv /,'.rv ')}</style><div class="rv">${reportHtml(m, r, null)}</div>
       <div style="display:flex;gap:8px;margin-top:12px;"><button type="button" class="dl-tab rv-print" style="background:#1d6fb8;color:#fff;border-color:#1d6fb8;">Print</button><button type="button" class="dl-tab rv-close" style="margin-left:auto;color:#111827;background:#e5e7eb;border-color:#9ca3af;">✖ Close</button></div></div>`;
     document.body.appendChild(ov);
     const close = ()=>ov.remove();
     ov.querySelector('.rv-close').onclick = close;
     ov.addEventListener('mousedown', e=>{ if(e.target===ov) close(); });
-    ov.querySelector('.rv-print').onclick = ()=>{
+    const rv = ov.querySelector('.rv'), list = mpPicList(r); let urls = null;
+    const load = ()=> urls ? Promise.resolve(urls) : Promise.all(list.map(p=>mpPicGet(m, r, p.id))).then(u=>(urls = u));
+    if(list.length) load().then(()=>{ rv.innerHTML = reportHtml(m, r, urls); });        // pictures appear once fetched
+    ov.querySelector('.rv-print').onclick = async ()=>{
+      if(list.length) await load();                                                    // the printout must include the pictures
       const fr = document.createElement('iframe'); fr.style.cssText = 'position:fixed;width:0;height:0;border:0;'; document.body.appendChild(fr);
-      fr.contentDocument.open(); fr.contentDocument.write('<html><head><title>Enquiry report</title><style>body{font-family:Arial,sans-serif;padding:16px}'+REPORT_CSS+'</style></head><body>'+reportHtml(m, r)+'</body></html>'); fr.contentDocument.close();
+      fr.contentDocument.open(); fr.contentDocument.write('<html><head><title>Enquiry report</title><style>body{font-family:Arial,sans-serif;padding:16px}'+REPORT_CSS+'</style></head><body>'+reportHtml(m, r, list.length ? urls : [])+'</body></html>'); fr.contentDocument.close();
+      await Promise.all(Array.from(fr.contentDocument.images).map(im=>im.complete ? 1 : new Promise(res=>{ im.onload = im.onerror = res; })));
       fr.contentWindow.focus(); fr.contentWindow.print(); setTimeout(()=>fr.remove(), 2000);
     };
   }
@@ -6729,7 +6986,7 @@ document.querySelectorAll('.tab-btn').forEach(btn=>{
     const f = state[m], words = f.q.toLowerCase().split(/\s+/).filter(Boolean);
     const rows = recsOf(m).filter(r=>(!f.st || stOf(r)===f.st) && (!words.length || words.every(w=>hay(r).indexOf(w)>=0)));
     const data = rows.map(r=>({ District:r.district||'', Block:r.block||'', [m==='mdr'?'Deceased mother':'Child (sex, age)']:subject(m,r), 'Date of death':r.date||'', 'Facility / place':r.facilityName||r.place||'',
-      Status:stOf(r), 'Date of enquiry':r.enqDate||'', 'Enquired by':r.enqBy||'', Designation:r.enqDesig||'', Mode:r.enqMode||'', Findings:r.enqFindings||'', 'Contributing / avoidable factors':r.enqFactors||'', 'Action / recommendation':r.enqAction||'', Remarks:r.enqRemarks||'' }));
+      Status:stOf(r), 'Date of enquiry':r.enqDate||'', 'Enquired by':r.enqBy||'', Designation:r.enqDesig||'', Mode:r.enqMode||'', Findings:r.enqFindings||'', 'Contributing / avoidable factors':r.enqFactors||'', 'Action / recommendation':r.enqAction||'', Remarks:r.enqRemarks||'', Pictures:mpPicList(r).length||'', Files:mpFileList(r).length||'' }));
     const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(data), (m.toUpperCase()+' enquiry').slice(0,31));
     XLSX.writeFile(wb, m.toUpperCase()+'_enquiry_summary.xlsx');
   }
