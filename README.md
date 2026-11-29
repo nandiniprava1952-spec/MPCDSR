@@ -105,3 +105,10 @@ A **ଓଡ଼ିଆ / English** button (bottom-left) switches the whole interfac
 ## Summary: separate for MDR and CDR, next to Records
 - The shared top-level **Summary** tab is gone. Each module now has its own **📊 Summary** button right next to **📋 Records** (MDR tab = MDR enquiry summary only, CDR tab = CDR only). It opens the status KPIs, district-wise status table and the records / enquiry reports table (with View, Print and Export Excel) for that module, under the Records panel; **✖ Close** or the button again hides it.
 - It uses the same records the Records panel shows (so state, district and block logins each see their own scope), and refreshes when records change. Records and Summary can be open at the same time.
+
+## Overview tab (state / district / block logins only)
+A third tab next to **CDR (Child Deaths)** with the death analysis of the loaded MDR and CDR records. One row per unit below the logged-in level:
+- **State** login: every district (districts with no deaths show 0).
+- **District** login: every block of the district.
+- **Block** login: every facility of the block (deaths with no facility are grouped as "no facility").
+**MDR table:** deaths, health facility / home / transit, antenatal / intranatal / post natal / post abortion, high-risk pregnancy, top cause. **CDR table:** deaths, neonatal / infant / child, public facility / private facility / home / in transit, top cause. KPI strip (MDR deaths, CDR deaths, units with deaths, most MDR / CDR deaths), the same **Year, Duration: From / To and Month** filters as the MDR and CDR tabs (applied to both tables; picking a Year narrows From / To to that year, a single Month overrides the range), sortable headers, totals row and Export Excel. Hidden for facility / SNCU / NBSU and offline sessions.

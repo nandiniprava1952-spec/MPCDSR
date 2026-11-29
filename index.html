@@ -358,12 +358,15 @@ header.has-lock h1{margin-top:34px;}
   <div class="tabs">
     <button class="tab-btn active" data-tab="mdr">MDR (Maternal Deaths)</button>
     <button class="tab-btn" data-tab="cdr">CDR (Child Deaths)</button>
+    <button class="tab-btn" data-tab="mpOverview" id="mpOvBtn" style="display:none">Overview</button>   <!-- state / district / block logins only (shown by the Overview script) -->
   </div>
 
   <!-- MDR MODULE -->
   <div id="mdr" class="module active"></div>
   <!-- CDR MODULE -->
   <div id="cdr" class="module"></div>
+  <!-- OVERVIEW (performance by district / block / facility) -->
+  <div id="mpOverview" class="module"></div>
 </div>
 
 <script>
@@ -6971,6 +6974,196 @@ document.querySelectorAll('.tab-btn').forEach(btn=>{
     if(btns[m]) btns[m].addEventListener('click', ()=>setOpen(m, !isOpen[m]));
   });
   document.addEventListener('mp-rec-changed', e=>{ ['mdr','cdr'].forEach(m=>{ if(isOpen[m] && (!e.detail || e.detail===m)) render(m); }); });
+})();
+
+/* ---------------- Overview tab: death analysis (MDR + CDR), one row per unit below the logged-in level ----------------
+   state login -> districts, district login -> blocks, block login -> facilities. Facility / SNCU / NBSU / offline: tab stays hidden.
+   MDR: deaths by place, period of death, high-risk pregnancy and top cause. CDR: deaths by age group, place and top cause.
+   Uses the same classifiers as the MDR / CDR tabs (classifyMdrCause, classifyCdrCause, classifyCdrAge, classifyCdrPlace). */
+(function(){
+  const btn = document.getElementById('mpOvBtn'), host = document.getElementById('mpOverview');
+  if(!btn || !host) return;
+  const E = escapeHtml;
+  const recsOf = m=>{ const f = window.MPREC && window.MPREC[m]; return f ? f() : []; };
+  const S = { year:'', from:'', to:'', month:'', sort:{mdr:{k:'n',d:-1}, cdr:{k:'n',d:-1}} };   // year / from / to / month = the same four filters as the MDR and CDR tabs
+  let last = null;
+  const distName = new Map();
+  Object.keys(DISTRICT_ACCESS).forEach(c=>distName.set(normalizeDistrict(DISTRICT_ACCESS[c].name), DISTRICT_ACCESS[c].name));
+  const MDR_COLS = [['n','Deaths'],['facility','Health facility'],['home','Home'],['transit','Transit'],['ante','Antenatal'],['intra','Intranatal'],['post','Post natal'],['abort','Post abortion'],['hrp','High-risk pregnancy']];
+  const CDR_COLS = [['n','Deaths'],['neo','Neonatal'],['inf','Infant'],['chi','Child'],['pub','Public facility'],['pri','Private facility'],['home','Home'],['transit','In transit']];
+  const COLS = {mdr:MDR_COLS, cdr:CDR_COLS};
+
+  function level(){
+    if(typeof CLOUD_AUTH==='undefined' || !CLOUD_AUTH || FACILITY_LOCK) return '';
+    if(BLOCK_LOCK) return 'block';
+    if(DISTRICT_LOCK) return 'district';
+    return CLOUD_AUTH.district==='ADMIN' ? 'state' : '';
+  }
+  function unitOf(r, lv){
+    if(lv==='state'){ const k = normalizeDistrict(r.district); return k ? {k, n: distName.get(k) || String(r.district).trim()} : {k:'~', n:'(District not recorded)'}; }
+    if(lv==='district'){ const k = normalizeBlock(r.block); return k ? {k, n:String(r.block).trim()} : {k:'~', n:'(Block not recorded)'}; }
+    const fn = String(r.facilityName||'').trim();
+    if(fn) return {k:normalizeBlock(fn), n:fn};
+    const pl = PLACE_LABELS[r.place] || String(r.place||'').trim();
+    return pl ? {k:'~'+normalizeBlock(pl), n:pl+' (no facility)'} : {k:'~', n:'(Facility / place not recorded)'};
+  }
+  const bump = (o,k)=>{ o[k] = (o[k]||0)+1; };
+  const safe = (fn,r,dflt)=>{ try{ const v = fn(r); return v==null||v==='' ? dflt : v; }catch(e){ return dflt; } };
+  // Year / Duration (From, To) / Month filters, same meaning as on the MDR and CDR tabs and applied to BOTH tables.
+  // Periods = every month present in the loaded records, year-aware and chronological (recYear4 handles financial years like 2025-26).
+  function periodState(){
+    const seen = new Map();
+    ['mdr','cdr'].forEach(m=>recsOf(m).forEach(r=>{
+      const k = mdrMonthKey(r.month); if(!(k in MONTH_NAME_INDEX)) return;
+      const y = recYear4(r), id = y+'|'+k; if(!seen.has(id)) seen.set(id,{id,y,k});
+    }));
+    const periods = Array.from(seen.values()).sort((a,b)=>{ const yc = (a.y||'').localeCompare(b.y||''); return yc || MONTH_NAME_INDEX[a.k]-MONTH_NAME_INDEX[b.k]; });
+    periods.forEach(p=>{ p.label = p.k.charAt(0).toUpperCase()+p.k.slice(1,3)+(p.y?' '+p.y:''); });
+    const ix = new Map(periods.map((p,i)=>[p.id,i]));
+    if(S.from && !ix.has(S.from)) S.from = ''; if(S.to && !ix.has(S.to)) S.to = ''; if(S.month && !ix.has(S.month)) S.month = '';
+    if(S.year && !periods.some(p=>p.y===S.year)) S.year = '';
+    let fi = S.from ? ix.get(S.from) : 0, ti = S.to ? ix.get(S.to) : periods.length-1;
+    if(fi>ti){ const t = fi; fi = ti; ti = t; }
+    const rangeOn = periods.length>1 && (fi>0 || ti<periods.length-1);
+    const keep = r=>{
+      const k = mdrMonthKey(r.month), id = (k in MONTH_NAME_INDEX) ? recYear4(r)+'|'+k : '';
+      if(S.month) return id===S.month;                       // a single month overrides Year and Duration
+      if(!id) return !S.year && !rangeOn;                    // records with no readable month show only while nothing is filtered
+      const p = ix.get(id); if(S.year && periods[p].y!==S.year) return false;
+      return p>=fi && p<=ti;
+    };
+    return {periods, fi, ti, rangeOn, keep};
+  }
+  function compute(){
+    const lv = level(), units = new Map(), P = periodState();
+    const get = (k,n)=>{ let u = units.get(k); if(!u){ u = {name:n, mdr:{n:0,causes:{}}, cdr:{n:0,causes:{}}}; units.set(k,u); } return u; };
+    // list every district / block even when it has no deaths yet, so units with 0 show up
+    if(lv==='state') distName.forEach((n,k)=>get(k,n));
+    if(lv==='district' && DISTRICT_LOCK) Object.keys(BLOCK_ACCESS).forEach(k=>{ const b = BLOCK_ACCESS[k]; if(b.d===DISTRICT_LOCK.code) get(normalizeBlock(b.n), b.n); });
+    recsOf('mdr').forEach(r=>{
+      if(!P.keep(r)) return;
+      const x = unitOf(r,lv), m = get(x.k,x.n).mdr; m.n++;
+      if(r.place==='facility') bump(m,'facility'); else if(r.place==='home') bump(m,'home'); else if(r.place==='transit') bump(m,'transit');
+      if(r.period==='antenatal') bump(m,'ante'); else if(r.period==='intranatal') bump(m,'intra'); else if(r.period==='postnatal') bump(m,'post'); else if(r.period==='postabortion') bump(m,'abort');
+      if(isHrpYes(r.hrp)) bump(m,'hrp');
+      bump(m.causes, safe(classifyMdrCause,r,'Others'));
+    });
+    recsOf('cdr').forEach(r=>{
+      if(!P.keep(r)) return;
+      const x = unitOf(r,lv), m = get(x.k,x.n).cdr; m.n++;
+      const ag = safe(classifyCdrAge,r,''); if(ag==='neonatal') bump(m,'neo'); else if(ag==='infant') bump(m,'inf'); else if(ag==='child') bump(m,'chi');
+      const pl = safe(classifyCdrPlace,r,''); if(pl==='public') bump(m,'pub'); else if(pl==='private') bump(m,'pri'); else if(pl==='home') bump(m,'home'); else if(pl==='transit') bump(m,'transit');
+      bump(m.causes, safe(classifyCdrCause,r,'Other'));
+    });
+    const out = {};
+    ['mdr','cdr'].forEach(mod=>{
+      const rows = Array.from(units.values()).map(u=>{
+        const m = u[mod]; let top = '', topN = 0;
+        Object.keys(m.causes).forEach(c=>{ if(m.causes[c]>topN || (m.causes[c]===topN && c<top)){ top = c; topN = m.causes[c]; } });
+        const row = {name:u.name, top, topN}; COLS[mod].forEach(c=>{ row[c[0]] = m[c[0]]||0; }); return row;
+      });
+      const {k,d} = S.sort[mod];
+      const val = r=> k==='name' ? r.name.toLowerCase() : k==='top' ? r.topN : r[k];
+      rows.sort((a,b)=>{ const x = val(a), y = val(b); return (x<y?-1:x>y?1:a.name.localeCompare(b.name)) * d; });
+      out[mod] = rows;
+    });
+    return {lv, mdr:out.mdr, cdr:out.cdr, P};
+  }
+  const num = n=>n.toLocaleString();
+  function section(mod, d, unitLabel){
+    const rows = d[mod], cols = COLS[mod], {k,d:dir} = S.sort[mod];
+    const title = mod==='mdr' ? 'MDR — Maternal deaths' : 'CDR — Child deaths';
+    const tot = {}; cols.forEach(c=>{ tot[c[0]] = rows.reduce((a,r)=>a+r[c[0]],0); });
+    const maxN = rows.reduce((a,r)=>Math.max(a,r.n),0);
+    const arrow = key=> k===key ? (dir>0 ? ' ▲' : ' ▼') : '';
+    const th = (key,t,left)=>`<th data-sort="${key}" data-mod="${mod}" style="text-align:${left?'left':'right'};">${E(t)}${arrow(key)}</th>`;
+    const cell = (v,isN,r)=>{
+      if(isN){ const p = maxN ? Math.round(100*v/maxN) : 0; return `<td style="text-align:right;font-weight:600;background:linear-gradient(90deg,rgba(192,57,43,.30) ${p}%,transparent ${p}%);">${num(v)}</td>`; }
+      return `<td style="text-align:right;${v?'':'color:var(--muted);'}">${v?num(v):'–'}</td>`;
+    };
+    const body = rows.map(r=>`<tr><td>${E(r.name)}</td>${cols.map(c=>cell(r[c[0]],c[0]==='n',r)).join('')}<td style="white-space:normal;min-width:170px;">${r.top?E(r.top)+' <span style="color:var(--muted)">('+r.topN+')</span>':'<span style="color:var(--muted)">–</span>'}</td></tr>`).join('');
+    const foot = `<tr style="font-weight:700;background:var(--panel2)"><td>Total</td>${cols.map(c=>`<td style="text-align:right">${num(tot[c[0]])}</td>`).join('')}<td></td></tr>`;
+    return `<div class="card">
+      <h3 style="margin:0 0 10px;font-size:16px;">${title} — by ${unitLabel.toLowerCase()}</h3>
+      <div class="table-wrap" style="overflow:auto;"><table><thead><tr>${th('name',unitLabel,true)}${cols.map(c=>th(c[0],c[1])).join('')}${th('top','Top cause of death',true)}</tr></thead><tbody>${body}</tbody><tfoot>${foot}</tfoot></table></div>
+    </div>`;
+  }
+  function render(){
+    const d = compute(); last = d;
+    const lv = d.lv; if(!lv){ host.innerHTML = ''; return; }
+    const unitLabel = lv==='state' ? 'District' : lv==='district' ? 'Block' : 'Facility';
+    const title = lv==='state' ? 'Death analysis by district (State)' : lv==='district' ? 'Death analysis by block — '+DISTRICT_LOCK.name+' district' : 'Death analysis by facility — '+BLOCK_LOCK.name+' block, '+DISTRICT_LOCK.name+' district';
+    const mTot = d.mdr.reduce((a,r)=>a+r.n,0), cTot = d.cdr.reduce((a,r)=>a+r.n,0);
+    const active = d.mdr.filter((r,i)=>r.n || d.cdr[i] && d.cdr[i].n).length;
+    // d.mdr / d.cdr are sorted independently, so count units with deaths by name instead of by index
+    const byName = new Map(); d.mdr.forEach(r=>byName.set(r.name,r.n)); d.cdr.forEach(r=>byName.set(r.name,(byName.get(r.name)||0)+r.n));
+    const unitsWith = Array.from(byName.values()).filter(v=>v>0).length;
+    const hi = rows=>{ let b = null; rows.forEach(r=>{ if(r.n>0 && (!b || r.n>b.n)) b = r; }); return b ? b.name+' ('+b.n+')' : '–'; };
+    const kpi = (v,l)=>`<div class="kpi"><div class="v" style="${String(v).length>14?'font-size:16px;':''}">${E(v)}</div><div class="l">${E(l)}</div></div>`;
+    const P = d.P, yrs = Array.from(new Set(P.periods.map(p=>p.y).filter(Boolean))).sort();
+    const opt = (v,t,on)=>`<option value="${E(v)}"${on?' selected':''}>${E(t)}</option>`;
+    const selStyle = 'width:100%;padding:6px 8px;border:1px solid var(--border);border-radius:8px;font-size:13px;';
+    const fld = (label,attr,html,show)=> show ? `<div style="min-width:130px;flex:1;"><label style="font-size:12px;color:var(--muted);">${label}</label><br><select ${attr} style="${selStyle}">${html}</select></div>` : '';
+    const monthPeriods = P.periods.filter(p=>!S.year || p.y===S.year);
+    const filters = '<div class="filter-row">'
+      + fld('Year','data-ovyear', opt('','All Years',!S.year)+yrs.map(y=>opt(y,y,S.year===y)).join(''), yrs.length>0)
+      + fld('Duration: From','data-ovfrom', P.periods.map((p,i)=>opt(p.id,p.label,i===P.fi)).join(''), P.periods.length>1)
+      + fld('To','data-ovto', P.periods.map((p,i)=>opt(p.id,p.label,i===P.ti)).join(''), P.periods.length>1)
+      + fld('Month','data-ovmonth', opt('','All months',!S.month)+monthPeriods.map(p=>opt(p.id,p.label,S.month===p.id)).join(''), P.periods.length>0)
+      + '</div>';
+    const mLab = S.month ? (P.periods.find(p=>p.id===S.month)||{}).label : '';
+    const filterText = mLab ? 'Showing '+mLab+' only.' : (S.year||P.rangeOn) ? 'Showing '+P.periods[P.fi].label+(P.fi!==P.ti?' – '+P.periods[P.ti].label:'')+(S.year?' ('+S.year+')':'')+'.' : 'Showing all months.';
+    host.innerHTML = `<div class="card">
+      <h2 style="margin:0 0 4px;font-size:18px;">Overview — ${E(title)}</h2>
+      <div style="font-size:12px;color:var(--muted);margin-bottom:10px;">Deaths reported in the loaded MDR and CDR records. ${E(filterText)} Click a column heading to sort.</div>
+      ${filters}
+      <div style="margin:6px 0;"><button type="button" class="dl-tab" data-ovexp${d.mdr.length?'':' disabled'}>Export Excel</button></div>
+      <div class="kpis">${kpi(num(mTot),'MDR deaths')}${kpi(num(cTot),'CDR deaths')}${kpi(unitsWith+' / '+d.mdr.length,unitLabel.toLowerCase()+'s with deaths')}${kpi(hi(d.mdr),'Most MDR deaths')}${kpi(hi(d.cdr),'Most CDR deaths')}</div>
+    </div>
+    ${mTot||cTot ? section('mdr',d,unitLabel)+section('cdr',d,unitLabel) : '<div class="card"><div class="empty">No records loaded yet — the cloud records load after login; open the MDR / CDR tab to load or upload data.</div></div>'}`;
+  }
+  function exportXlsx(){
+    if(typeof XLSX==='undefined' || !last) return;
+    const lbl = last.lv==='state' ? 'District' : last.lv==='district' ? 'Block' : 'Facility';
+    const wb = XLSX.utils.book_new();
+    ['mdr','cdr'].forEach(mod=>{
+      const data = last[mod].map(r=>{ const o = {[lbl]:r.name}; COLS[mod].forEach(c=>{ o[c[1]] = r[c[0]]; }); o['Top cause of death'] = r.top; o['Top cause deaths'] = r.topN; return o; });
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(data), mod.toUpperCase());
+    });
+    XLSX.writeFile(wb, 'MPCDSR_overview_'+last.lv+'.xlsx');
+  }
+  host.addEventListener('change', e=>{
+    const t = e.target; if(!t.hasAttribute) return;
+    const P = (last && last.P) || periodState(), v = t.value;
+    if(t.hasAttribute('data-ovyear')){            // a Year also narrows Duration From / To to that year's months, like the tabs
+      S.year = v; S.month = ''; S.from = S.to = '';
+      if(v){ const ids = P.periods.filter(p=>p.y===v); if(ids.length){ S.from = ids[0].id; S.to = ids[ids.length-1].id; } }
+    } else if(t.hasAttribute('data-ovfrom') || t.hasAttribute('data-ovto')){
+      let f = t.hasAttribute('data-ovfrom') ? P.periods.findIndex(p=>p.id===v) : P.fi, to = t.hasAttribute('data-ovto') ? P.periods.findIndex(p=>p.id===v) : P.ti;
+      if(f>to){ if(t.hasAttribute('data-ovfrom')) to = f; else f = to; }
+      S.from = P.periods[f].id; S.to = P.periods[to].id; S.month = '';
+    } else if(t.hasAttribute('data-ovmonth')){ S.month = v; }
+    else return;
+    render();
+  });
+  host.addEventListener('click', e=>{
+    if(e.target.closest('[data-ovexp]')){ exportXlsx(); return; }
+    const h = e.target.closest('th[data-sort]'); if(!h) return;
+    const mod = h.getAttribute('data-mod'), k = h.getAttribute('data-sort'), cur = S.sort[mod];
+    if(cur.k===k) cur.d = -cur.d; else { cur.k = k; cur.d = k==='name' ? 1 : -1; }
+    render();
+  });
+  const isActive = ()=>btn.classList.contains('active');
+  function apply(){
+    const lv = level();
+    btn.style.display = lv ? '' : 'none';
+    if(!lv && isActive()){ const m = document.querySelector('.tab-btn[data-tab="mdr"]'); if(m) m.click(); }
+    if(lv && isActive()) render();
+  }
+  btn.addEventListener('click', render);
+  document.addEventListener('mp-rec-changed', ()=>{ if(isActive()) render(); });
+  document.addEventListener('mp-auth-ready', apply);
+  apply();   // a restored (saved) login has already passed startApp() by the time this script runs
 })();
 
 /* ---------------- fullscreen option for every card, both modules ---------------- */
