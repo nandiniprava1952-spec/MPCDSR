@@ -45,7 +45,8 @@ Replace `index.html` and commit. Installed apps pick up the new version the next
 - Deleting 10 or more records asks you to type `DELETE` as well as confirm. The confirmation lists the count per district / block.
 - Scope: block login = own block only; district login = own district; state login = any district.
 - Records are removed from the cloud immediately. If a cloud call fails for a district, that district is left unchanged and named in the status line; its records stay in the list so you can retry.
-- The bulk **🗑 Delete cloud records** button is unchanged (district and state logins only).
+- The bulk **🗑 Delete cloud records** button has been **removed**. Records are deleted from the **Records** panel: one record (👁 view > 🗑 Delete) or several ticked rows (🗑 Delete selected). The script's `delete` action is still used by that panel, so it must stay in `MPCDSR_Code_1.gs`.
+- **Only the State (ADMIN) login can delete records.** District, block and facility logins no longer see any delete control (row 🗑, tick boxes, 🗑 Delete selected, or 🗑 in the record popup); they can still view, edit and save records. The script also refuses the `delete` action from any login except ADMIN (redeploy `MPCDSR_Code_1.gs` as a New version for that part).
 
 ## Login screen background
 The login screen uses a full-screen photo (mother and child at sunset), embedded in `index.html` as the `data:` URL inside `<style id="mp-login-bg">`. To change the picture, replace that `url(data:image/jpeg;base64,...)` value (a JPEG/PNG/WebP data URL works). The photo is only visible on the login screen; it disappears after login.
@@ -93,10 +94,14 @@ A **ଓଡ଼ିଆ / English** button (bottom-left) switches the whole interfac
 - Pictures are shrunk to a small JPEG in the browser and uploaded to the cloud when **Save changes** is pressed; each is its own Drive file (`photo__<module>__<district>__<id>.txt`) and the record keeps only the ids, so the records file stays light. A district login can read / write only its own district's pictures (the server enforces it).
 - Needs the updated `MPCDSR_Code_1.gs` (actions `photoPut`, `photoGet`, `photoDelete`): Deploy > Manage deployments > edit > **New version**.
 - Deleting a record does not delete its picture files (they are just left in the Drive folder).
-- Pictures also show in: the **view-only record popup** (thumbnails, click to enlarge), the **Summary tab** (a 📷 count column; **View** opens the enquiry report with the pictures), the **printed enquiry report** (pictures are loaded before the print dialog opens) and the **Excel export** (a Pictures count column; the images themselves are not embedded in the spreadsheet). They are fetched from the cloud on demand, so a cloud sign-in is needed to see them.
+- Pictures also show in: the **view-only record popup** (thumbnails, click to enlarge), the **📊 Summary** panel (a 📷 count column; **View** opens the enquiry report with the pictures), the **printed enquiry report** (pictures are loaded before the print dialog opens) and the **Excel export** (a Pictures count column; the images themselves are not embedded in the spreadsheet). They are fetched from the cloud on demand, so a cloud sign-in is needed to see them.
 
 ## Upload XLSX / PDF (record editor)
 - Next to **📷 Upload / Take picture** (right after **✔ Save changes**) there is a **📎 Upload XLSX / PDF** button. It opens a tab to attach Excel (.xlsx / .xls) or PDF files to the record: up to 4 per record, 3 MB each. The type is checked by file extension and file signature (here and again on the server); anything else is refused.
 - Files are uploaded to the cloud when **Save changes** is pressed; each is its own Drive file (`file__<module>__<district>__<id>.txt`) and the record keeps only id / name / size. A district login can read / write only its own district's files (the server enforces it). Removing a file or picture is applied only after every upload has succeeded.
-- They show in: the editor tab (⬇ Download / ✖ Remove), the **view-only record popup** (📎 Attachments with Download), the **Summary tab** (📎 count column; the enquiry report lists the file names) and the **Excel export** (a Files count column).
+- They show in: the editor tab (⬇ Download / ✖ Remove), the **view-only record popup** (📎 Attachments with Download), the **📊 Summary** panel (📎 count column; the enquiry report lists the file names) and the **Excel export** (a Files count column).
 - Needs the updated `MPCDSR_Code_1.gs` (actions `filePut`, `fileGet`, `fileDelete`): Deploy > Manage deployments > edit > **New version**. Deleting a record does not delete its files.
+
+## Summary: separate for MDR and CDR, next to Records
+- The shared top-level **Summary** tab is gone. Each module now has its own **📊 Summary** button right next to **📋 Records** (MDR tab = MDR enquiry summary only, CDR tab = CDR only). It opens the status KPIs, district-wise status table and the records / enquiry reports table (with View, Print and Export Excel) for that module, under the Records panel; **✖ Close** or the button again hides it.
+- It uses the same records the Records panel shows (so state, district and block logins each see their own scope), and refreshes when records change. Records and Summary can be open at the same time.

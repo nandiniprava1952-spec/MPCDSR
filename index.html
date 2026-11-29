@@ -66,6 +66,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   }
   /* Records tab: its own teal colour so it stands apart from the blue-grey panels */
   .cloud-row button[id$="-cloud-records"]{background:var(--rec-bg2);border-color:var(--rec-border);color:#e6fbff;}
+  .cloud-row button[id$="-cloud-summary"]{background:#3a2d63;border-color:#7c5fd1;color:#f1ecff;}
   [id$="-records-panel"] input[type=search]{background:#fff;color:#111827;}
   *{box-sizing:border-box;}
   html{-webkit-text-size-adjust:100%;}
@@ -250,8 +251,7 @@ header.has-lock h1{margin-top:34px;}
     header.has-lock h1{margin-top:40px;}
     .cloud-row:not([style*="none"]){display:grid !important;grid-template-columns:1fr 1fr;gap:8px;padding:8px;}
     .cloud-row button{width:100%;min-height:46px;font-size:13px;padding:8px 6px;}
-    .cloud-row #cdr-cloud-delete,.cloud-row #mdr-cloud-delete,.cloud-row #cdr-cloud-records,.cloud-row #mdr-cloud-records{grid-column:1 / -1;}
-        .cloud-row .cloud-status{grid-column:1 / -1;}
+          .cloud-row .cloud-status{grid-column:1 / -1;}
     .cloud-row .kobo-panel{grid-column:1 / -1;}
     .cloud-row .kobo-panel button{width:auto;min-height:32px;font-size:12px;padding:5px 10px;}
     .tabs{position:sticky;top:0;z-index:20;background:var(--bg);padding:8px 0;margin-bottom:12px;}
@@ -358,15 +358,12 @@ header.has-lock h1{margin-top:34px;}
   <div class="tabs">
     <button class="tab-btn active" data-tab="mdr">MDR (Maternal Deaths)</button>
     <button class="tab-btn" data-tab="cdr">CDR (Child Deaths)</button>
-    <button class="tab-btn" data-tab="summary">Summary</button>
   </div>
 
   <!-- MDR MODULE -->
   <div id="mdr" class="module active"></div>
   <!-- CDR MODULE -->
   <div id="cdr" class="module"></div>
-  <!-- ENQUIRY SUMMARY (compiled from MDR + CDR records) -->
-  <div id="summary" class="module"></div>
 </div>
 
 <script>
@@ -2753,8 +2750,7 @@ function cloudReady(){ if(!REC_URL) return false; if(!CLOUD_AUTH || !CLOUD_AUTH.
     // A district login (not state, not block) can create block logins.
     // Block logins can save (merged into the district's records, touching only their own block); deleting stays district/admin only.
     document.querySelectorAll('[id$="-cloud-save"]').forEach(b=>{ b.style.display = ''; });
-    document.querySelectorAll('[id$="-cloud-delete"]').forEach(b=>{ b.style.display = (BLOCK_LOCK||FACILITY_LOCK) ? 'none' : ''; });
-    document.querySelectorAll('.cloud-row').forEach(el=>{ el.style.display='flex'; });
+        document.querySelectorAll('.cloud-row').forEach(el=>{ el.style.display='flex'; });
     document.dispatchEvent(new CustomEvent('mp-auth-ready'));
   }
   function tryLogin(){
@@ -3115,12 +3111,13 @@ function makeModule(containerId, opts){
       <div class="cloud-row" id="${containerId}-cloud-row">
         <button type="button" id="${containerId}-cloud-save">☁ Save records to cloud</button>
         <button type="button" id="${containerId}-cloud-load">☁ Load latest</button>
-        <button type="button" id="${containerId}-cloud-delete" style="color:#f87171;border-color:#7f3a3a;">🗑 Delete cloud records</button>
-        <button type="button" id="${containerId}-cloud-records" title="Show all records for this login and edit them">📋 Records</button>
+          <button type="button" id="${containerId}-cloud-records" title="Show all records for this login and edit them">📋 Records</button>
+        <button type="button" id="${containerId}-cloud-summary" title="Enquiry summary of this module's records">📊 Summary</button>
         <div id="${containerId}-kobo-panel" class="kobo-panel" style="display:none"></div>
         <span class="cloud-status" id="${containerId}-cloud-status"></span>
       </div>
       <div id="${containerId}-records-panel" style="display:none;margin:0 0 14px;"></div>
+      <div id="${containerId}-summary-panel" style="display:none;margin:0 0 14px;"></div>
       <div class="upload-row">
         <label class="upload-box" id="${containerId}-drop">
           <div class="icn">📁</div>
@@ -3596,9 +3593,7 @@ function makeModule(containerId, opts){
   const cloudRow = document.getElementById(`${containerId}-cloud-row`);
   const cloudSaveBtn = document.getElementById(`${containerId}-cloud-save`);
   const cloudLoadBtn = document.getElementById(`${containerId}-cloud-load`);
-  const cloudDeleteBtn = document.getElementById(`${containerId}-cloud-delete`);
   (window.__mpBlockSources = window.__mpBlockSources || []).push(()=>(lineListing && lineListing.records) || []);
-  if(BLOCK_LOCK || FACILITY_LOCK){ if(cloudDeleteBtn) cloudDeleteBtn.style.display='none'; }
   const cloudStatusEl = document.getElementById(`${containerId}-cloud-status`);
   const koboPanelEl = document.getElementById(`${containerId}-kobo-panel`);
   async function koboPanelRefresh(force){
@@ -3704,38 +3699,6 @@ function makeModule(containerId, opts){
       await cloudLoadModule(true);
       if(lineListing && lineListing.records) setCloudStatus(saveSummary+' Now showing '+lineListing.records.length.toLocaleString()+' records.');
     }
-  }
-  async function cloudDeleteModule(){
-    if(BLOCK_LOCK || FACILITY_LOCK){ setCloudStatus('Block and facility logins cannot delete cloud records.', true); return; }
-    if(!cloudReady() || cloudBusy) return;
-    cloudBusy = true;
-    try{
-      setCloudStatus('Checking cloud for records...');
-      const j = await recCall('manifest', { module: containerId });
-      const ms = j.manifests || [];
-      if(!ms.length){ setCloudStatus('No cloud records to delete.'); return; }
-      const label = containerId.toUpperCase();
-      const total = ms.reduce((a,m)=>a+(+m.count||0),0);
-      const isAdmin = CLOUD_AUTH.district==='ADMIN';
-      const scope = isAdmin ? 'ALL '+ms.length+' districts' : (DISTRICT_LOCK?DISTRICT_LOCK.name:'your district');
-      if(!confirm('Permanently delete '+total.toLocaleString()+' cloud '+label+' records from '+scope+'?\n\nThis cannot be undone. Files on your computer are not affected.')){ setCloudStatus('Delete cancelled.'); return; }
-      if(isAdmin){
-        const t = prompt('Type DELETE to confirm removing all '+label+' cloud records:');
-        if(t!=='DELETE'){ setCloudStatus('Delete cancelled.'); return; }
-      }
-      let k=0, del=0;
-      for(const m of ms){
-        k++;
-        setCloudStatus('Deleting '+(DISTRICT_ACCESS[m.district]?DISTRICT_ACCESS[m.district].name:m.district)+' ('+k+'/'+ms.length+')...');
-        await recCall('delete', { module: containerId, district: m.district });
-        del += (+m.count||0);
-      }
-      setCloudStatus('Deleted '+del.toLocaleString()+' cloud '+label+' records from '+ms.length+' district(s).');
-    }catch(e){
-      const msg = String(e.message||e);
-      setCloudStatus('Cloud delete failed: '+msg+(/unknown|invalid action|not supported/i.test(msg)?' — the cloud script needs a "delete" action added.':''), true);
-    }
-    finally{ cloudBusy = false; }
   }
   // ---- SNCU / NBSU deaths linked from the SNCU app (CDR only). The MPCDSR Apps Script keeps them in their own
   // server-side file (action 'linked'), so a district's own "Save records" can never overwrite them. They are merged
@@ -3935,7 +3898,7 @@ function makeModule(containerId, opts){
     // ---- 🗑 Delete one record: block login (own block only), district login (own district), state/admin login (any district).
     // Facility logins cannot delete. The record is removed from the cloud snapshot itself (not by month), then from this view.
     const origOf = new WeakMap();   // edited record -> the record as it is saved in the cloud
-    function canDelete(){ return !!(CLOUD_AUTH && !FACILITY_LOCK); }
+    function canDelete(){ return !!(CLOUD_AUTH && CLOUD_AUTH.district==='ADMIN'); }   // deleting records is for the state (ADMIN) login only
     function recKey(r){ const o = {}; Object.keys(r).sort().forEach(k=>{ if(k.indexOf('__')!==0) o[k] = r[k]; }); return JSON.stringify(o); }
     function recSummary(r){
       const who = isMdrM ? (r.nameCombined||r.deceasedName||'') : [r.gender, r.dob?('born '+r.dob):''].filter(Boolean).join(', ');
@@ -4324,7 +4287,6 @@ function makeModule(containerId, opts){
   })();
   cloudSaveBtn.addEventListener('click', cloudSaveModule);
   cloudLoadBtn.addEventListener('click', ()=>cloudLoadModule(false));
-  cloudDeleteBtn.addEventListener('click', cloudDeleteModule);
   document.addEventListener('mp-auth-ready', ()=>{ if(REC_URL && CLOUD_AUTH) cloudLoadModule(true); });
 
   const distFilterEl = document.getElementById(`${containerId}-district-filter`);
@@ -6874,10 +6836,12 @@ document.querySelectorAll('.tab-btn').forEach(btn=>{
 });
 
 
-/* ---------------- Summary tab: enquiry reports compiled for MDR and CDR separately ---------------- */
+/* ---------------- 📊 Summary: enquiry report of ONE module, opened from the button next to 📋 Records (MDR and CDR each have their own) ---------------- */
 (function(){
-  const host = document.getElementById('summary'), tabBtn = document.querySelector('.tab-btn[data-tab="summary"]');
-  if(!host || !tabBtn) return;
+  const hosts = { mdr: document.getElementById('mdr-summary-panel'), cdr: document.getElementById('cdr-summary-panel') };
+  const btns = { mdr: document.getElementById('mdr-cloud-summary'), cdr: document.getElementById('cdr-cloud-summary') };
+  if(!hosts.mdr && !hosts.cdr) return;
+  const isOpen = { mdr:false, cdr:false };
   const ST = ['Not started','Pending','In progress','Completed'];
   const COL = {'Not started':'#6b7280','Pending':'#b45309','In progress':'#1d6fb8','Completed':'#15803d'};
   const ENQK = ['enqStatus','enqDate','enqBy','enqDesig','enqMode','enqFindings','enqFactors','enqAction','enqRemarks'];
@@ -6931,10 +6895,6 @@ document.querySelectorAll('.tab-btn').forEach(btn=>{
       : '<div class="empty" style="padding:10px 0;">No records loaded yet - log in / load cloud records or upload a line-listing in this module.</div>'}
     </section>`;
   }
-  function subTabs(){
-    const b = (m,t)=>{ const on = state.active===m; return `<button type="button" data-sub="${m}" class="dl-tab" style="padding:8px 16px;font-weight:600;border-color:#1d6fb8;background:${on?'#1d6fb8':'transparent'};color:${on?'#fff':'#1d6fb8'};">${t} (${recsOf(m).length})</button>`; };
-    return `<div style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap;">${b('mdr','MDR (Maternal Deaths)')}${b('cdr','CDR (Child Deaths)')}</div>`;
-  }
   const picSection = (r, urls)=>{                              // urls: null = still loading, array = loaded (null entries failed)
     const n = mpPicList(r).length; if(!n) return '';
     if(!urls) return '<div class="s">Pictures</div><div style="color:#6b7280;font-size:13px;">Loading '+n+' picture(s)…</div>';
@@ -6977,9 +6937,16 @@ document.querySelectorAll('.tab-btn').forEach(btn=>{
       fr.contentWindow.focus(); fr.contentWindow.print(); setTimeout(()=>fr.remove(), 2000);
     };
   }
-  function render(focus){
-    host.innerHTML = `<div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap;"><h2 style="margin:0;font-size:18px;">Enquiry summary</h2><button type="button" class="dl-tab" data-ref="1">Refresh</button></div>${subTabs()}${section(state.active)}`;
-    if(focus){ const n = host.querySelector(`input[data-m="${focus}"][data-f="q"]`); if(n){ n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }
+  function render(m, focus){
+    const host = hosts[m]; if(!host) return;
+    host.innerHTML = `<div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap;"><button type="button" class="dl-tab" data-ref="1">↻ Refresh</button><button type="button" class="dl-tab" data-close="1" style="margin-left:auto;">✖ Close</button></div>${section(m)}`;
+    if(focus){ const n = host.querySelector('input[data-f="q"]'); if(n){ n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }
+  }
+  function setOpen(m, on){
+    if(!hosts[m]) return;
+    isOpen[m] = on; hosts[m].style.display = on ? '' : 'none';
+    if(btns[m]) btns[m].style.outline = on ? '2px solid #a78bfa' : '';
+    if(on) render(m); else hosts[m].innerHTML = '';
   }
   function exportXlsx(m){
     if(typeof XLSX==='undefined') return;
@@ -6990,18 +6957,20 @@ document.querySelectorAll('.tab-btn').forEach(btn=>{
     const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(data), (m.toUpperCase()+' enquiry').slice(0,31));
     XLSX.writeFile(wb, m.toUpperCase()+'_enquiry_summary.xlsx');
   }
-  host.addEventListener('input', e=>{ const t = e.target; if(t.dataset && t.dataset.f==='q'){ state[t.dataset.m].q = t.value; state[t.dataset.m].lim = 300; render(t.dataset.m); } });
-  host.addEventListener('change', e=>{ const t = e.target; if(t.dataset && t.dataset.f==='st'){ state[t.dataset.m].st = t.value; state[t.dataset.m].lim = 300; render(); } });
-  host.addEventListener('click', e=>{
-    if(e.target.closest('[data-ref]')){ render(); return; }
-    const mo = e.target.closest('[data-more]'); if(mo){ state[mo.getAttribute('data-more')].lim += 300; render(); return; }
-    const sb = e.target.closest('[data-sub]'); if(sb){ state.active = sb.getAttribute('data-sub'); render(); return; }
-    const vb = e.target.closest('[data-view]'); if(vb){ const [mm,ii] = vb.getAttribute('data-view').split(':'); viewReport(mm, +ii); return; }
-    const x = e.target.closest('[data-exp]'); if(x) exportXlsx(x.getAttribute('data-exp'));
+  ['mdr','cdr'].forEach(m=>{
+    const host = hosts[m]; if(!host) return;
+    host.addEventListener('input', e=>{ const t = e.target; if(t.dataset && t.dataset.f==='q'){ state[m].q = t.value; state[m].lim = 300; render(m, true); } });
+    host.addEventListener('change', e=>{ const t = e.target; if(t.dataset && t.dataset.f==='st'){ state[m].st = t.value; state[m].lim = 300; render(m); } });
+    host.addEventListener('click', e=>{
+      if(e.target.closest('[data-ref]')){ render(m); return; }
+      if(e.target.closest('[data-close]')){ setOpen(m, false); return; }
+      if(e.target.closest('[data-more]')){ state[m].lim += 300; render(m); return; }
+      const vb = e.target.closest('[data-view]'); if(vb){ const ii = vb.getAttribute('data-view').split(':')[1]; viewReport(m, +ii); return; }
+      if(e.target.closest('[data-exp]')) exportXlsx(m);
+    });
+    if(btns[m]) btns[m].addEventListener('click', ()=>setOpen(m, !isOpen[m]));
   });
-  tabBtn.addEventListener('click', ()=>render());
-  document.addEventListener('mp-rec-changed', ()=>{ if(host.classList.contains('active')) render(); });
-  render();
+  document.addEventListener('mp-rec-changed', e=>{ ['mdr','cdr'].forEach(m=>{ if(isOpen[m] && (!e.detail || e.detail===m)) render(m); }); });
 })();
 
 /* ---------------- fullscreen option for every card, both modules ---------------- */
