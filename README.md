@@ -121,4 +121,4 @@ A third tab next to **CDR (Child Deaths)** with the death analysis of the loaded
 - Years are **calendar years** (the same basis as the Year filter) on both MDR and CDR; months are shown Jan to Dec.
 - Both charts share the same y-axis scale (starting at 0), so heights can be compared by eye. A line under the lower chart gives both totals and the change (shown when a single Year is selected in the filter above).
 - The comparison chart follows the District / Block filters and, when a Month or Duration (From-To) filter is active, shows only those same months of the compared year. It is rebuilt automatically when any filter changes. The Year filter sets the top chart's year.
-- Remember to bump `VERSION` in `sw.js` on release (now `mpcdsr-v75`).
+- Remember to bump `VERSION` in `sw.js` on release (now `mpcdsr-v76`).
