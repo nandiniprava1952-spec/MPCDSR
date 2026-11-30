@@ -112,3 +112,6 @@ A third tab next to **CDR (Child Deaths)** with the death analysis of the loaded
 - **District** login: every block of the district.
 - **Block** login: every facility of the block (deaths with no facility are grouped as "no facility").
 **MDR table:** deaths, health facility / home / transit, antenatal / intranatal / post natal / post abortion, high-risk pregnancy, top cause. **CDR table:** deaths, neonatal / infant / child, public facility / private facility / home / in transit, top cause. KPI strip (MDR deaths, CDR deaths, units with deaths, most MDR / CDR deaths), the same **Year, Duration: From / To and Month** filters as the MDR and CDR tabs (applied to both tables; picking a Year narrows From / To to that year, a single Month overrides the range), sortable headers, totals row and Export Excel. Hidden for facility / SNCU / NBSU and offline sessions.
+
+## Compact upload boxes
+- The three upload boxes (main workbook, optional second workbook, Delivery data) are smaller: the icon sits beside the text instead of above it, with tighter padding and smaller text. This is CSS only (`.upload-box` in `index.html`), no behaviour changed.
