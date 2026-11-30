@@ -4354,6 +4354,31 @@ function makeModule(containerId, opts){
     }
     return null;
   }
+  // ---- Trend: compare with another year ----
+  // MDR compares financial years (Apr-Mar), CDR calendar years, matching each module's month order.
+  let trendCompareYear = '';
+  const TREND_MON = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
+  function trendPeriodOf(name){
+    const mm = String(name||'').trim().toLowerCase().match(/^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/);
+    const y = extractSheetYear(name);
+    if(!mm || !y) return null;
+    const mi = TREND_MON.indexOf(mm[1]);
+    if(containerId==='mdr'){
+      const fy = mi<=2 ? (+y)-1 : (+y);
+      return {key:String(fy), label:'FY '+fy+'-'+String((fy+1)%100).padStart(2,'0'), mi};
+    }
+    return {key:y, label:y, mi};
+  }
+  function trendPeriods(){
+    const seen = new Map();
+    if(!workbook) return [];
+    workbook.SheetNames.forEach(n=>{
+      if(!MONTH_RE.test(n.trim())) return;
+      const pp = trendPeriodOf(n);
+      if(pp && !seen.has(pp.key)) seen.set(pp.key, pp.label);
+    });
+    return Array.from(seen.entries()).sort((a,b)=>a[0].localeCompare(b[0]));
+  }
   let allMonthOpts = [];
   // ---- Month duration (From / To) filter: restricts the "Total" view, the month-wise charts and the
   // record drill-downs to a range of months. Range indexes refer to the month sheets in order.
@@ -4919,10 +4944,18 @@ let selectedTotal=false;   // whether the "Total death" KPI card is currently dr
           <div><label>Metric label to trend (matched by name across month sheets)</label>
             <select id="${containerId}-trendmetric">${metricOptions}</select>
           </div>
+          <div><label>Compare with year (shown below)</label>
+            <select id="${containerId}-trendcmp"><option value="">— none —</option>${trendPeriods().map(([k,l])=>`<option value="${k}"${k===trendCompareYear?' selected':''}>${escapeHtml(l)}</option>`).join('')}</select>
+          </div>
           <button class="btn secondary" id="${containerId}-trendbtn">Build trend</button>
         </div>
         <p style="color:var(--muted);font-size:12px;margin:4px 0 10px;">${deliveryData? 'The blue dot above each point is that month\'s total deliveries, from the optional Delivery data upload — plotted as a marker + figure, not a connected line, since deliveries run at a very different scale.' : 'Upload the optional District/Month-wise Delivery data workbook above to also show a total-deliveries dot above each point.'}</p>
         <div class="chart-box"><canvas id="${containerId}-trend"></canvas></div>
+        <div id="${containerId}-trendcmp-wrap" style="display:none;margin-top:14px;">
+          <div id="${containerId}-trendcmp-title" style="font-size:13px;font-weight:700;color:#e8a23b;margin:0 0 6px;"></div>
+          <div class="chart-box"><canvas id="${containerId}-trendcmp-chart"></canvas></div>
+          <p id="${containerId}-trendcmp-sum" style="color:var(--muted);font-size:12.5px;margin:8px 0 0;"></p>
+        </div>
       </div>`:''}
 
       <div class="section-title">Full data table</div>
@@ -6043,7 +6076,7 @@ let selectedTotal=false;   // whether the "Total death" KPI card is currently dr
     refreshKpis = ()=>updateKpis(distFilterEl.value);
 
     // Bar chart
-    let barChart, pieChart, trendChart;
+    let barChart, pieChart, trendChart, trendCmpChart;
     // Shared by District-wise comparison / Month-wise total deaths / Quarter-wise
     // comparison / Trend across months / Full data table below, so all five stay in
     // sync with the District filter dropdown (the Month filter is already handled —
@@ -6531,17 +6564,70 @@ let selectedTotal=false;   // whether the "Total death" KPI card is currently dr
         return deliveryData.byMonth[mk] ? deliveryData.byMonth[mk].total : null;
       }) : null;
       const haveDeliveries = dValues && dValues.some(v=>v!==null);
+      // Optional comparison year: same metric, same District/Block filter, aligned by month,
+      // drawn as a second chart below with the same y-axis scale. Ignores Year / Month / Duration filters.
+      const cmpEl = document.getElementById(`${containerId}-trendcmp`);
+      const cmpKey = cmpEl ? cmpEl.value : '';
+      trendCompareYear = cmpKey;
+      const cmpWrap = document.getElementById(`${containerId}-trendcmp-wrap`);
+      const order = containerId==='mdr' ? ['apr','may','jun','jul','aug','sep','oct','nov','dec','jan','feb','mar'] : TREND_MON;
+      const cmpVals = order.map(()=>null);
+      let cmpTitle = '';
+      if(cmpKey){
+        workbook.SheetNames.filter(n=>MONTH_RE.test(n.trim())).forEach(n=>{
+          const pp = trendPeriodOf(n);
+          if(!pp || pp.key!==cmpKey) return;
+          cmpTitle = pp.label;
+          const p = parseSheetToTable(workbook.Sheets[n]);
+          if(!p) return;
+          const idx = p.headers.findIndex(h=>h===wantLabel);
+          if(idx<0) return;
+          const dr = districtRows(p).filter(r=>matchesDistrictFilter(r[p.districtCol]));
+          cmpVals[order.indexOf(TREND_MON[pp.mi])] = dr.reduce((s,r)=>s+(toNum(r[idx])||0),0);
+        });
+      }
+      const sharedMax = cmpKey ? Math.max(0, ...values, ...cmpVals.filter(v=>v!==null)) : 0;
+      const yScale = cmpKey ? {ticks:{color:'#8a94ac'},grace:'20%',min:0,suggestedMax:sharedMax*1.2} : {ticks:{color:'#8a94ac'},grace:'20%'};
       setChartScopeNote(`${containerId}-trend`, chartScopeText());
       if(trendChart) trendChart.destroy();
       trendChart = new Chart(document.getElementById(`${containerId}-trend`), {
         type:'line',
         data:{labels, datasets:[{label:wantLabel, data:values, borderColor:'#3fbf7f', backgroundColor:'rgba(63,191,127,.15)', tension:.25, fill:true}]},
         plugins:[pointValueLabelPlugin, pointAboveDotPlugin],
-        options:{responsive:true,maintainAspectRatio:false,layout:{padding:{top:24,bottom:22}},plugins:{legend:{display:false},pointValueLabel:{color:'#3fbf7f'},pointAboveDot:{values:haveDeliveries?dValues:null,color:'#5b8def'}},scales:{x:{ticks:{color:'#8a94ac'}},y:{ticks:{color:'#8a94ac'},grace:'20%'}}}
+        options:{responsive:true,maintainAspectRatio:false,layout:{padding:{top:24,bottom:22}},plugins:{legend:{display:false},pointValueLabel:{color:'#3fbf7f'},pointAboveDot:{values:haveDeliveries?dValues:null,color:'#5b8def'}},scales:{x:{ticks:{color:'#8a94ac'}},y:yScale}}
       });
+      if(trendCmpChart){ trendCmpChart.destroy(); trendCmpChart = null; }
+      if(cmpWrap) cmpWrap.style.display = cmpKey ? '' : 'none';
+      if(cmpKey){
+        const mon = order.map(m=>m.charAt(0).toUpperCase()+m.slice(1));
+        document.getElementById(`${containerId}-trendcmp-title`).textContent = `${wantLabel} — ${cmpTitle}`;
+        trendCmpChart = new Chart(document.getElementById(`${containerId}-trendcmp-chart`), {
+          type:'line',
+          data:{labels:mon, datasets:[{label:`${wantLabel} (${cmpTitle})`, data:cmpVals, borderColor:'#e8a23b', backgroundColor:'rgba(232,162,59,.15)', tension:.25, fill:true, spanGaps:false}]},
+          plugins:[pointValueLabelPlugin],
+          options:{responsive:true,maintainAspectRatio:false,layout:{padding:{top:24,bottom:22}},plugins:{legend:{display:false},pointValueLabel:{color:'#e8a23b'}},scales:{x:{ticks:{color:'#8a94ac'}},y:yScale}}
+        });
+        const cmpTotal = cmpVals.reduce((a,v)=>a+(v||0),0);
+        const topKeys = new Set(labels.map(n=>{ const pp=trendPeriodOf(n); return pp?pp.key:null; }));
+        const sumEl = document.getElementById(`${containerId}-trendcmp-sum`);
+        let txt = `${cmpTitle} total: ${cmpTotal.toLocaleString()}`;
+        if(topKeys.size===1 && !topKeys.has(null)){
+          const k = Array.from(topKeys)[0];
+          const topTotal = values.reduce((a,v)=>a+(v||0),0);
+          const topLabel = (trendPeriods().find(x=>x[0]===k)||[k,k])[1];
+          const diff = topTotal - cmpTotal;
+          const pct = cmpTotal ? ' ('+(diff>=0?'+':'')+(diff/cmpTotal*100).toFixed(1)+'%)' : '';
+          txt = `${topLabel} total (above): ${topTotal.toLocaleString()} · ${txt} · Change: ${diff>=0?'+':''}${diff.toLocaleString()}${pct}`;
+        } else {
+          txt += ' · Pick a single Year in the filter above to see the change against it.';
+        }
+        sumEl.textContent = txt;
+      }
     }
     if(opts.trend){
       document.getElementById(`${containerId}-trendbtn`).addEventListener('click', buildTrend);
+      const cmpSelEl = document.getElementById(`${containerId}-trendcmp`);
+      if(cmpSelEl) cmpSelEl.addEventListener('change', buildTrend);
     }
 
     // Table
