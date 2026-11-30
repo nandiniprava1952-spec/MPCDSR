@@ -6573,11 +6573,16 @@ let selectedTotal=false;   // whether the "Total death" KPI card is currently dr
       const order = containerId==='mdr' ? ['apr','may','jun','jul','aug','sep','oct','nov','dec','jan','feb','mar'] : TREND_MON;
       const cmpVals = order.map(()=>null);
       let cmpTitle = '';
+      // Obey the Month / Duration filters: when one is active, only the same months of the compared year
+      // are shown. Year filter picks the top chart's year; Month filter (CDR) = one month; Duration = From-To.
+      const monthRestrict = (durActive() || (containerId==='cdr' && !isTotal));
+      const allowedMon = new Set(labels.map(n=>{ const pp=trendPeriodOf(n); return pp?pp.mi:-1; }));
       if(cmpKey){
         workbook.SheetNames.filter(n=>MONTH_RE.test(n.trim())).forEach(n=>{
           const pp = trendPeriodOf(n);
           if(!pp || pp.key!==cmpKey) return;
           cmpTitle = pp.label;
+          if(monthRestrict && !allowedMon.has(pp.mi)) return;
           const p = parseSheetToTable(workbook.Sheets[n]);
           if(!p) return;
           const idx = p.headers.findIndex(h=>h===wantLabel);
@@ -6600,7 +6605,7 @@ let selectedTotal=false;   // whether the "Total death" KPI card is currently dr
       if(cmpWrap) cmpWrap.style.display = cmpKey ? '' : 'none';
       if(cmpKey){
         const mon = order.map(m=>m.charAt(0).toUpperCase()+m.slice(1));
-        document.getElementById(`${containerId}-trendcmp-title`).textContent = `${wantLabel} — ${cmpTitle}`;
+        document.getElementById(`${containerId}-trendcmp-title`).textContent = `${wantLabel} — ${cmpTitle}${monthRestrict?' (same months as above)':''}`;
         trendCmpChart = new Chart(document.getElementById(`${containerId}-trendcmp-chart`), {
           type:'line',
           data:{labels:mon, datasets:[{label:`${wantLabel} (${cmpTitle})`, data:cmpVals, borderColor:'#e8a23b', backgroundColor:'rgba(232,162,59,.15)', tension:.25, fill:true, spanGaps:false}]},
@@ -6628,6 +6633,8 @@ let selectedTotal=false;   // whether the "Total death" KPI card is currently dr
       document.getElementById(`${containerId}-trendbtn`).addEventListener('click', buildTrend);
       const cmpSelEl = document.getElementById(`${containerId}-trendcmp`);
       if(cmpSelEl) cmpSelEl.addEventListener('change', buildTrend);
+      // Year / Month / Duration changes re-render the module; rebuild the trend (and its comparison) automatically.
+      if(trendCompareYear) buildTrend();
     }
 
     // Table

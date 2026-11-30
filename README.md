@@ -120,5 +120,5 @@ A third tab next to **CDR (Child Deaths)** with the death analysis of the loaded
 - The **Trend across months** card (MDR and CDR) has a **Compare with year** dropdown next to **Build trend**. Pick a year and a second chart appears directly **below** the first, for the same metric, District/Block filter and month alignment.
 - MDR compares **financial years** (FY 2024-25 = Apr 2024 to Mar 2025, months shown Apr to Mar); CDR compares **calendar years** (Jan to Dec).
 - Both charts share the same y-axis scale (starting at 0), so heights can be compared by eye. A line under the lower chart gives both totals and the change (shown when a single Year is selected in the filter above).
-- The comparison chart ignores the Year / Month / Duration filters; the upper chart still follows them. Months with no data in the compared year appear as gaps.
-- Remember to bump `VERSION` in `sw.js` on release (now `mpcdsr-v73`).
+- The comparison chart follows the District / Block filters and, when a Month or Duration (From-To) filter is active, shows only those same months of the compared year. It is rebuilt automatically when any filter changes. The Year filter sets the top chart's year.
+- Remember to bump `VERSION` in `sw.js` on release (now `mpcdsr-v74`).
