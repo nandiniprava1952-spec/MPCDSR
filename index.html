@@ -4355,7 +4355,7 @@ function makeModule(containerId, opts){
     return null;
   }
   // ---- Trend: compare with another year ----
-  // MDR compares financial years (Apr-Mar), CDR calendar years, matching each module's month order.
+  // Years are calendar years (same basis as the Year filter) for MDR and CDR.
   let trendCompareYear = '';
   const TREND_MON = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
   function trendPeriodOf(name){
@@ -4363,11 +4363,7 @@ function makeModule(containerId, opts){
     const y = extractSheetYear(name);
     if(!mm || !y) return null;
     const mi = TREND_MON.indexOf(mm[1]);
-    if(containerId==='mdr'){
-      const fy = mi<=2 ? (+y)-1 : (+y);
-      return {key:String(fy), label:'FY '+fy+'-'+String((fy+1)%100).padStart(2,'0'), mi};
-    }
-    return {key:y, label:y, mi};
+    return {key:y, label:y, mi};   // calendar year, same basis as the Year filter
   }
   function trendPeriods(){
     const seen = new Map();
@@ -6570,12 +6566,13 @@ let selectedTotal=false;   // whether the "Total death" KPI card is currently dr
       const cmpKey = cmpEl ? cmpEl.value : '';
       trendCompareYear = cmpKey;
       const cmpWrap = document.getElementById(`${containerId}-trendcmp-wrap`);
-      const order = containerId==='mdr' ? ['apr','may','jun','jul','aug','sep','oct','nov','dec','jan','feb','mar'] : TREND_MON;
+      const order = TREND_MON;
       const cmpVals = order.map(()=>null);
       let cmpTitle = '';
       // Obey the Month / Duration filters: when one is active, only the same months of the compared year
       // are shown. Year filter picks the top chart's year; Month filter (CDR) = one month; Duration = From-To.
-      const monthRestrict = (durActive() || (containerId==='cdr' && !isTotal));
+      const topYearSet = new Set(labels.map(n=>{ const pp=trendPeriodOf(n); return pp?pp.key:null; }));
+      const monthRestrict = durActive() || (containerId==='cdr' && !isTotal) || (topYearSet.size===1 && !topYearSet.has(null));
       const allowedMon = new Set(labels.map(n=>{ const pp=trendPeriodOf(n); return pp?pp.mi:-1; }));
       if(cmpKey){
         workbook.SheetNames.filter(n=>MONTH_RE.test(n.trim())).forEach(n=>{
